@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import time
 import urllib.error
@@ -482,6 +483,26 @@ def _outgoing_address(family, probe):
         return None
 
 
+def _parse_ifconfig(text):
+    addresses = re.findall(r"^\s+inet6? (\S+)", text, re.MULTILINE)
+    return [a for a in addresses if a != "::1" and not a.startswith("127.")]
+
+
+def _interface_addresses():
+    if os.name != "nt" and not sys.platform.startswith("linux"):
+        # Looking up its own hostname can stall for half a minute on macOS.
+        try:
+            proc = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        return _parse_ifconfig(proc.stdout)
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, type=socket.SOCK_STREAM)
+    except OSError:
+        return []
+    return [info[4][0] for info in infos]
+
+
 def cmd_ip(args):
     # Addresses from the documentation ranges; connecting UDP only picks a route.
     addresses = [
@@ -489,11 +510,7 @@ def cmd_ip(args):
         _outgoing_address(socket.AF_INET6, "2001:db8::1"),
     ]
     if not args.primary:
-        try:
-            infos = socket.getaddrinfo(socket.gethostname(), None, type=socket.SOCK_STREAM)
-        except OSError:
-            infos = []
-        addresses += [info[4][0] for info in infos]
+        addresses += _interface_addresses()
     addresses = list(dict.fromkeys(a for a in addresses if a)) or ["127.0.0.1"]
     if args.primary:
         addresses = addresses[:1]

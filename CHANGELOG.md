@@ -35,6 +35,7 @@
   with a BOM, and garbled non-ASCII text in pipes on Windows before Python 3.15.
 - `serve` followed symlinks out of the served directory.
 - `serve` could not restart right away on Linux and macOS.
+- `ip` could hang for more than 30 seconds on macOS.
 
 ## 0.1.0
 
