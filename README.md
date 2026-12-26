@@ -1,108 +1,179 @@
 # DevKit
 
-A small, dependency-free developer toolbox: one `devkit` command with eight
-subcommands, written entirely with the Python standard library (3.11+).
+[![tests](https://github.com/Yuuki-96/DevKit-Test/actions/workflows/tests.yml/badge.svg)](https://github.com/Yuuki-96/DevKit-Test/actions/workflows/tests.yml)
 
-## Requirements
+The small chores that come up while developing, in one command that behaves the
+same on Windows, Linux and macOS. What is holding port 3000? Is the database up
+yet? Why does this project not run on my machine?
 
-- Python 3.11 or newer (developed and tested on 3.15).
-- Windows for `ports`/`killport` process introspection (uses the native
-  `GetExtendedTcpTable` API). Other commands are cross-platform.
-- No third-party packages and no installation required.
+Python 3.11+, no dependencies.
 
-## Run without installing
-
-From the repository root:
+## Install
 
 ```
-python -m devkit --help
-python -m devkit <command> ...
+pipx install git+https://github.com/Yuuki-96/DevKit-Test
 ```
 
-If installed (`pip install .`), the `devkit` console script is available too.
+Or clone it and run `python -m devkit` from the repository root.
 
 ## Commands
 
-| Command | Description |
+| Command | What it does |
 | --- | --- |
-| `ports` | List TCP listeners as `PORT  PID  IMAGE`. |
-| `killport PORT [--yes]` | Resolve the process listening on `PORT`; terminate it only with `--yes`. |
-| `serve [DIR] [--port N]` | Serve `DIR` (default: current directory) over loopback HTTP on `127.0.0.1`. |
-| `hash PATH\|- [--algo sha256\|md5]` | Stream a checksum of a file or stdin. |
-| `json [PATH\|-]` | Validate and pretty-print JSON. |
-| `uuid [-n N]` | Print N UUIDs, one per line. |
-| `ip` | Print local IP addresses (no outbound connection). |
-| `doctor` | Print Python/Node/git versions, cwd, PATH presence, and env var names. |
+| [`doctor`](#doctor) | Check a project's requirements against what is installed |
+| [`env`](#env) | Compare `.env` with `.env.example` |
+| [`ports`](#ports-and-killport) | List listening ports and the processes behind them |
+| [`killport`](#ports-and-killport) | Stop whatever is listening on a port |
+| [`wait`](#wait) | Block until ports or URLs respond |
+| [`serve`](#serve) | Static dev server with live reload |
+| [`hash`](#hash) | Create and verify checksums |
+| [`json`](#json) | Validate, format and query JSON |
+| `uuid [-n N] [--v7]` | Random (v4) or time-ordered (v7) UUIDs |
+| `ip [--primary]` | Local addresses, the one used to go online first |
 
-Exit codes: `0` success (including a `killport` dry run and `serve` on Ctrl+C),
-`1` runtime/user failure, `2` usage error.
+Every command takes `--help`. Exit codes are `0` for success, `1` for failure
+and `2` for wrong usage, so all of them work in scripts and CI.
 
-## Examples
+### doctor
+
+Run it in a project you just cloned:
 
 ```
-$ python -m devkit ports
-PORT  PID  IMAGE
-8080  4211  C:\Program Files\Python315\python.exe
-
-$ python -m devkit killport 8080
-Would terminate PID 4211 (C:\Program Files\Python315\python.exe) on port 8080
-
-$ python -m devkit serve . --port 0
-54321
-Serving C:\repo on http://127.0.0.1:54321 (Ctrl+C to stop)
-
-$ python -m devkit hash README.md
-sha256  7d865e959b2466918c9863afca942d0fb89d7c9ac0c99bafc3749504ded97730  README.md
-
-$ python -m devkit hash - --algo md5
-hello
-md5  5d41402abc4b2a76b9719d911017c592  stdin
-
-$ python -m devkit json
-{"a": [1, 2, 3], "b": true}
-{
-  "a": [
-    1,
-    2,
-    3
-  ],
-  "b": true
-}
-
-$ python -m devkit uuid -n 3
-9f3f8c28-1d6b-4b9c-8c7a-6a7b2f1e5d3a
-f2a1b3c4-0d1e-4f2a-8b9c-7d6e5f4a3b2c
-1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
-
-$ python -m devkit ip
-192.168.1.23
-
-$ python -m devkit doctor
-Python: 3.15.1
-Node: v26.2.0
-Git: git version 2.53.0
-CWD: C:\repo
-PATH presence:
-  python: C:\Program Files\Python315\python.exe
-  node: C:\Program Files\nodejs\node.exe
-  git: C:\Program Files\Git\cmd\git.exe
-Environment variables (names only):
-  ...
+$ devkit doctor
+Python: 3.15.2 (C:\Python315\python.exe)
+Node: v26.13.1 (C:\Program Files\nodejs\node.EXE)
+Git: git version 2.53.0.windows.3 (C:\Program Files\Git\cmd\git.EXE)
+Project: C:\code\shop
+  FAIL  node 26.13.1 does not satisfy package.json (^22)
+  warn  dependencies are not installed (no node_modules)
+  ok    npm is installed (package-lock.json)
+  FAIL  .env is missing STRIPE_KEY
+  warn  .env leaves these empty: LOG_LEVEL
 ```
 
-## Safety notes
+It looks at:
 
-- `killport` defaults to a dry run: it prints what it would do and kills
-  nothing. `--yes` terminates exactly one PID (no process tree). It refuses PID
-  0/4, its own PID, its parent PID, any image path under `C:\Windows`, and any
-  PID whose image path cannot be resolved. It re-checks the port/PID immediately
-  before terminating, but there is still an unavoidable PID-reuse race: the
-  listener could exit and the PID be reassigned in the small window between the
-  check and the terminate call.
-- `serve` binds `127.0.0.1` only, never sets `SO_REUSEADDR`, and requests an
-  exclusive bind so it fails (exit 1) on an already-occupied port. It serves only
-  the chosen directory; `..` path components are rejected, so there is no
-  directory traversal escape.
+- Python version: `requires-python` and `.python-version`, checked against the
+  project's virtualenv if it has one
+- Node version: `engines.node`, `.nvmrc` and `.node-version`
+- the tools implied by lockfiles, `Cargo.toml`, `go.mod`, `Dockerfile` and
+  Compose files
+- missing `node_modules` and competing lockfiles
+- `.env` against `.env.example`, and whether `.env` was committed to git
+
+Any `FAIL` makes it exit 1. `--env` adds the names of all environment variables,
+never their values.
+
+### env
+
+```
+$ devkit env
+missing  STRIPE_KEY
+empty    LOG_LEVEL
+extra    OLD_FLAG
+```
+
+Missing names exit 1; `--strict` fails on empty and extra ones too. Only names
+are printed, so it is safe in CI logs. For other file names:
+`devkit env .env.staging --example .env.template`.
+
+### ports and killport
+
+```
+$ devkit ports 3000
+PORT  PID    ADDRESS    IMAGE
+3000  18240  127.0.0.1  C:\Python315\python.exe
+
+$ devkit killport 3000
+Would terminate PID 18240 (C:\Python315\python.exe) on port 3000
+Run again with --yes to do it.
+
+$ devkit killport 3000 --yes
+Terminated PID 18240 (C:\Python315\python.exe)
+```
+
+`ports` filters by port numbers or `--name node`, prints `--json`, and exits 1
+when a filter matches nothing. Processes of other users show up as `?` unless
+you have the rights to see them.
+
+`killport` only reports success once the port is actually free. On Linux and
+macOS it sends SIGTERM, or SIGKILL with `--force`. If several processes share
+the port it lists them and asks for `--pid` instead of guessing. It never
+touches system processes, its own parent shell, anything under `C:\Windows`, or
+a process it cannot identify. There is a tiny window between the last check and
+the kill in which the PID could be reused; no tool that works by PID can avoid
+that.
+
+### wait
+
+```
+$ devkit wait 5432 http://localhost:8000/health --timeout 60 && npm test
+localhost:5432 is up (1.4s)
+http://localhost:8000/health is up (3.9s)
+```
+
+Takes ports, `HOST:PORT` pairs and URLs. A URL counts as up when it answers
+without an error status. The timeout covers all targets together.
+
+### serve
+
+```
+$ devkit serve dist --reload --spa
+Serving C:\code\shop\dist on http://127.0.0.1:8000 (Ctrl+C to stop)
+```
+
+- `--reload` refreshes open pages when a file changes
+- `--spa` answers unknown routes with `index.html`; missing assets stay 404
+- `--cors` allows requests from any origin
+- `--port 0` picks a free port and prints it on stdout
+- `--host 0.0.0.0` makes it reachable from other devices, e.g. your phone
+
+By default it is only reachable from your own machine. Caching is disabled, and
+symlinks that point outside the served directory return 404.
+
+### hash
+
+```
+$ devkit hash dist/* > SUMS
+$ devkit hash --check SUMS
+dist/app.js: OK
+dist/app.css: OK
+
+$ devkit hash installer.exe --verify b199c8374ea4615c79df27fbdc88e816ba2a70d6a149bcfc4879b3784c55b9b5
+sha256 matches
+```
+
+`--verify` recognises md5, sha1, sha256, sha384 and sha512 by length. `--check`
+also reads files written by `sha256sum` and friends. Use `-` to hash stdin.
+
+### json
+
+```
+$ devkit json config.json
+error: invalid JSON: Expecting ':' delimiter (line 3, column 10)
+    "port" 3000
+           ^
+
+$ devkit json package.json -rq engines.node
+^22
+```
+
+`-q` takes paths like `users[0].name`, `users.0.name` or `["dotted.key"].x`, and
+`-r` prints strings without quotes. `--compact`, `--indent N` and `--sort-keys`
+control the output; `--check` only sets the exit code.
+
+Files with a BOM or in UTF-16 (PowerShell's favourites) are read correctly.
+Duplicate keys and `NaN` are errors, because formatting such a file would
+silently change it.
+
+## Development
+
+```
+python -m unittest discover -s tests
+```
+
+The tests also run on GitHub Actions on all three systems. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
