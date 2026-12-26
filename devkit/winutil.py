@@ -5,7 +5,8 @@ words), with a structural ``netstat`` fallback. Also resolves process image
 paths and terminates a single PID.
 """
 
-import os
+import socket
+import struct
 
 _TCP_TABLE_OWNER_PID_LISTENER = 3
 _AF_INET = 2
@@ -14,26 +15,20 @@ _NO_ERROR = 0
 
 
 def list_listeners():
-    """Return a sorted, de-duplicated list of ``(port, pid, image)`` tuples."""
-    if os.name == "nt":
-        try:
-            return _list_listeners_ctypes()
-        except Exception:
-            return _list_listeners_netstat()
-    return _list_listeners_netstat()
+    """Return a list of ``(port, pid, address, image)`` tuples."""
+    try:
+        return _list_listeners_ctypes()
+    except Exception:
+        return _list_listeners_netstat()
 
 
 def image_path(pid):
-    """Resolve a PID's executable path, or ``"?"`` when it cannot be determined."""
-    if os.name != "nt":
-        return "?"
+    """Resolve a PID's executable path, or None when it cannot be determined."""
     return _image_path_ctypes(pid)
 
 
 def terminate_pid(pid):
     """Terminate exactly one PID. Returns ``(ok, error_message)``."""
-    if os.name != "nt":
-        return False, "termination is only supported on Windows"
     return _terminate_pid_ctypes(pid)
 
 
@@ -81,7 +76,7 @@ def _list_listeners_ctypes():
     fn.restype = wintypes.DWORD
 
     entries = []
-    seen = set()
+    images = {}
 
     for af, row_cls in (
         (_AF_INET, MIB_TCPROW_OWNER_PID),
@@ -101,13 +96,14 @@ def _list_listeners_ctypes():
         for row in rows:
             port = _decode_port(row.dwLocalPort)
             pid = row.dwOwningPid
-            key = (port, pid)
-            if key in seen:
-                continue
-            seen.add(key)
-            entries.append((port, pid, _image_path_ctypes(pid)))
+            if af == _AF_INET:
+                address = socket.inet_ntoa(struct.pack("<I", row.dwLocalAddr))
+            else:
+                address = socket.inet_ntop(socket.AF_INET6, bytes(row.ucLocalAddr))
+            if pid not in images:
+                images[pid] = _image_path_ctypes(pid)
+            entries.append((port, pid, address, images[pid]))
 
-    entries.sort(key=lambda e: (e[0], e[1]))
     return entries
 
 
@@ -131,7 +127,7 @@ def _image_path_ctypes(pid):
 
     handle = k32.OpenProcess(process_query_limited_information, False, pid)
     if not handle:
-        return "?"
+        return None
     try:
         size = wintypes.DWORD(32768)
         buf = ctypes.create_unicode_buffer(size.value)
@@ -139,7 +135,7 @@ def _image_path_ctypes(pid):
             handle, 0, ctypes.cast(buf, wintypes.LPWSTR), ctypes.byref(size)
         )
         if not ok:
-            return "?"
+            return None
         return buf.value
     finally:
         k32.CloseHandle(handle)
@@ -186,7 +182,6 @@ def _list_listeners_netstat():
         return []
 
     entries = []
-    seen = set()
     for line in proc.stdout.splitlines():
         parts = line.split()
         if len(parts) < 5:
@@ -200,15 +195,9 @@ def _list_listeners_netstat():
         # the localized state word.
         if foreign not in ("0.0.0.0:0", "[::]:0", "*:*"):
             continue
-        port = local.rsplit(":", 1)[-1]
+        address, _, port = local.rpartition(":")
         if not port.isdigit():
             continue
         pid = int(pid_str)
-        key = (int(port), pid)
-        if key in seen:
-            continue
-        seen.add(key)
-        entries.append((int(port), pid, image_path(pid)))
-
-    entries.sort(key=lambda e: (e[0], e[1]))
+        entries.append((int(port), pid, address.strip("[]"), image_path(pid)))
     return entries

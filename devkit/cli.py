@@ -1,10 +1,39 @@
 """Argument parsing and dispatch for the ``devkit`` CLI."""
 
 import argparse
+import os
 import sys
 
 from . import __version__
 from . import commands
+from . import listeners
+
+
+def _port(text):
+    value = int(text)
+    if not 0 <= value <= 65535:
+        raise argparse.ArgumentTypeError(f"{value} is not between 0 and 65535")
+    return value
+
+
+def _positive(text):
+    value = float(text)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError(f"{text} is not a positive number")
+    return value
+
+
+def _indent(text):
+    value = int(text)
+    if not 0 <= value <= 16:
+        raise argparse.ArgumentTypeError(f"{value} is not between 0 and 16")
+    return value
+
+
+# argparse puts these in messages like "invalid port value: 'abc'"
+_port.__name__ = "port"
+_positive.__name__ = "number"
+_indent.__name__ = "indent"
 
 
 def build_parser():
@@ -12,58 +41,100 @@ def build_parser():
         prog="devkit",
         description="DevKit - a small developer toolbox.",
     )
-    parser.add_argument("--version", action="version", version="devkit {0}".format(__version__))
-
+    parser.add_argument("--version", action="version", version=f"devkit {__version__}")
     subparsers = parser.add_subparsers(dest="command", metavar="command", required=True)
 
-    p_ports = subparsers.add_parser("ports", help="List TCP listeners (port, PID, image)")
-    p_ports.set_defaults(func=commands.cmd_ports)
+    def add(name, func, summary):
+        sub = subparsers.add_parser(name, help=summary, description=summary)
+        sub.set_defaults(func=func)
+        return sub
 
-    p_kill = subparsers.add_parser("killport", help="Kill the process listening on a port")
-    p_kill.add_argument("port", type=int, help="TCP port number")
-    p_kill.add_argument(
-        "--yes", action="store_true", help="actually terminate (default is dry run)"
+    p = add("ports", commands.cmd_ports, "List listening TCP ports and their processes")
+    p.add_argument("port", nargs="*", type=_port, help="only show these ports")
+    p.add_argument("--name", help="only show processes whose name contains NAME")
+    p.add_argument("--json", action="store_true", help="print a JSON array")
+
+    p = add("killport", commands.cmd_killport, "Stop the process listening on a port")
+    p.add_argument("port", type=_port, help="TCP port number")
+    p.add_argument("--yes", action="store_true", help="actually do it (default: dry run)")
+    p.add_argument("--pid", type=int, help="which process, if several share the port")
+    p.add_argument(
+        "--force", action="store_true", help="SIGKILL instead of SIGTERM (not on Windows)"
     )
-    p_kill.set_defaults(func=commands.cmd_killport)
+    p.add_argument(
+        "--timeout",
+        type=_positive,
+        default=5,
+        metavar="SEC",
+        help="how long to wait for the port to be released (default: 5)",
+    )
 
-    p_serve = subparsers.add_parser("serve", help="Serve a directory over loopback HTTP")
-    p_serve.add_argument("dir", nargs="?", default=".", help="directory to serve (default: cwd)")
-    p_serve.add_argument("--port", type=int, default=8000, help="port to bind (0 = ephemeral)")
-    p_serve.set_defaults(func=commands.cmd_serve)
+    p = add("serve", commands.cmd_serve, "Serve a directory over HTTP")
+    p.add_argument("dir", nargs="?", default=".", help="directory to serve (default: cwd)")
+    p.add_argument("--port", type=_port, default=8000, help="0 picks a free one (default: 8000)")
+    p.add_argument("--host", default="127.0.0.1", help="address to bind (default: 127.0.0.1)")
+    p.add_argument("--reload", action="store_true", help="refresh the browser on file changes")
+    p.add_argument("--spa", action="store_true", help="serve index.html for unknown routes")
+    p.add_argument("--cors", action="store_true", help="allow requests from any origin")
 
-    p_hash = subparsers.add_parser("hash", help="Hash a file or stdin")
-    p_hash.add_argument("path", help="file path, or - for stdin")
-    p_hash.add_argument("--algo", choices=("sha256", "md5"), default="sha256")
-    p_hash.set_defaults(func=commands.cmd_hash)
+    p = add("wait", commands.cmd_wait, "Wait until ports or URLs respond")
+    p.add_argument("target", nargs="+", help="PORT, HOST:PORT or http(s) URL")
+    p.add_argument("--timeout", type=_positive, default=30, metavar="SEC", help="default: 30")
+    p.add_argument("--interval", type=_positive, default=0.5, metavar="SEC", help="default: 0.5")
 
-    p_json = subparsers.add_parser("json", help="Validate and pretty-print JSON")
-    p_json.add_argument("path", nargs="?", default="-", help="file path, or - for stdin (default)")
-    p_json.set_defaults(func=commands.cmd_json)
+    p = add("hash", commands.cmd_hash, "Hash files or check them against known digests")
+    p.add_argument("path", nargs="*", help="file paths, or - for stdin")
+    p.add_argument(
+        "--algo", choices=("sha256", "sha512", "sha384", "sha1", "md5"), default="sha256"
+    )
+    p.add_argument("--verify", metavar="DIGEST", help="compare one file with DIGEST")
+    p.add_argument("--check", metavar="FILE", help="verify every line of a SHA256SUMS file")
 
-    p_uuid = subparsers.add_parser("uuid", help="Generate UUIDs")
-    p_uuid.add_argument("-n", type=int, default=1, help="number of UUIDs (default: 1)")
-    p_uuid.set_defaults(func=commands.cmd_uuid)
+    p = add("json", commands.cmd_json, "Validate, format and query JSON")
+    p.add_argument("path", nargs="?", default="-", help="file path, or - for stdin (default)")
+    p.add_argument("-q", "--query", metavar="PATH", help="print one value, e.g. users[0].name")
+    p.add_argument("-r", "--raw", action="store_true", help="print strings without quotes")
+    p.add_argument("--compact", action="store_true", help="print on one line")
+    p.add_argument("--indent", type=_indent, default=2, metavar="N", help="default: 2")
+    p.add_argument("--sort-keys", action="store_true", help="sort object keys")
+    p.add_argument("--check", action="store_true", help="only validate, print nothing")
 
-    p_ip = subparsers.add_parser("ip", help="Show local IP addresses")
-    p_ip.set_defaults(func=commands.cmd_ip)
+    p = add("uuid", commands.cmd_uuid, "Generate UUIDs")
+    p.add_argument("-n", type=int, default=1, help="number of UUIDs (default: 1)")
+    p.add_argument("--v7", action="store_true", help="time-ordered UUIDs (default: random v4)")
 
-    p_doctor = subparsers.add_parser("doctor", help="Environment diagnostics")
-    p_doctor.set_defaults(func=commands.cmd_doctor)
+    p = add("ip", commands.cmd_ip, "Show local IP addresses")
+    p.add_argument("--primary", action="store_true", help="only the address used to go online")
+
+    p = add("env", commands.cmd_env, "Compare .env with .env.example")
+    p.add_argument("file", nargs="?", default=".env", help="default: .env")
+    p.add_argument("--example", default=".env.example", metavar="FILE", help="default: .env.example")
+    p.add_argument("--strict", action="store_true", help="also fail on empty or extra names")
+
+    p = add("doctor", commands.cmd_doctor, "Check a project against the installed tools")
+    p.add_argument("dir", nargs="?", default=".", help="project directory (default: cwd)")
+    p.add_argument("--env", action="store_true", help="also list environment variable names")
 
     return parser
 
 
 def main(argv=None):
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    # Piped output on Windows defaults to a legacy code page before Python 3.15.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+    args = build_parser().parse_args(argv)
     try:
         result = args.func(args)
+        sys.stdout.flush()
         return 0 if result is None else int(result)
+    except listeners.ListenerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     except BrokenPipeError:
-        try:
-            sys.stdout.close()
-        except Exception:
-            pass
+        # `devkit ... | head`: swap stdout out so the exit-time flush stays quiet.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 1
     except KeyboardInterrupt:
         return 130

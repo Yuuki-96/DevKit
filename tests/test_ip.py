@@ -13,6 +13,10 @@ class TestIp(unittest.TestCase):
         for line in lines:
             ipaddress.ip_address(line.split("%")[0])
 
+    def test_primary_is_a_single_address(self):
+        r = helper.run_devkit("ip", "--primary")
+        self.assertEqual(len(r.stdout.split()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

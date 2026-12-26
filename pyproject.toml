@@ -1,13 +1,27 @@
 [project]
 name = "devkit"
-version = "0.1.0"
+dynamic = ["version"]
+description = "Everyday developer chores in one command: ports, dev server, checksums, JSON, .env and project checks."
 requires-python = ">=3.11"
 dependencies = []
 readme = "README.md"
 license = {text = "MIT"}
+authors = [{name = "Yuuki-96"}]
+keywords = ["cli", "developer-tools", "ports", "dev-server"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+
+[project.urls]
+Repository = "https://github.com/Yuuki-96/DevKit-Test"
+Changelog = "https://github.com/Yuuki-96/DevKit-Test/blob/main/CHANGELOG.md"
 
 [project.scripts]
-devkit = "devkit.__main__:main"
+devkit = "devkit.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -15,3 +29,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["devkit"]
+
+[tool.setuptools.dynamic]
+version = {attr = "devkit.__version__"}

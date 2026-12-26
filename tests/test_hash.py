@@ -77,6 +77,43 @@ class TestHash(unittest.TestCase):
                 "sha256  {0}  {1}".format(hashlib.sha256(data).hexdigest(), p),
             )
 
+    def test_verify(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "f")
+            with open(p, "wb") as f:
+                f.write(b"abc")
+            for algo in ("md5", "sha1", "sha256", "sha512"):
+                good = hashlib.new(algo, b"abc").hexdigest()
+                self.assertEqual(helper.run_devkit("hash", p, "--verify", good.upper()).returncode, 0)
+            r = helper.run_devkit("hash", p, "--verify", "0" * 64)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("mismatch", r.stderr)
+            self.assertEqual(helper.run_devkit("hash", p, "--verify", "abc").returncode, 2)
+
+    def test_check_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("one.txt", "two words.txt"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(name)
+            env = {"PYTHONPATH": helper.ROOT}
+            sums = helper.run_devkit("hash", "one.txt", "two words.txt", cwd=d, env=env).stdout
+            coreutils = "{0} *one.txt\n".format(hashlib.sha256(b"one.txt").hexdigest())
+            with open(os.path.join(d, "SUMS"), "w") as f:
+                f.write(sums + coreutils)
+            r = helper.run_devkit("hash", "--check", "SUMS", cwd=d, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.count(": OK"), 3)
+
+            with open(os.path.join(d, "one.txt"), "a") as f:
+                f.write("!")
+            os.remove(os.path.join(d, "two words.txt"))
+            r = helper.run_devkit("hash", "--check", "SUMS", cwd=d, env=env)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual(r.stdout.count(": FAILED"), 3)
+
+    def test_nothing_to_hash(self):
+        self.assertEqual(helper.run_devkit("hash").returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

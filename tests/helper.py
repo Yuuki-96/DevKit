@@ -18,7 +18,7 @@ def run_devkit(*args, cwd=None, stdin=None, env=None, timeout=30):
         cwd=cwd or ROOT,
         input=stdin,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         env=merged_env,
         timeout=timeout,
     )
